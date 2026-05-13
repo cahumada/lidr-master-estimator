@@ -21,6 +21,7 @@ REQUIRED_RELATIVE_PATHS = [
     ".env.example",
     ".gitignore",
     "README.md",
+    "streamlit_app.py",
 ]
 
 

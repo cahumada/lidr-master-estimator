@@ -27,6 +27,16 @@ uv run uvicorn app.main:app --reload
 
 Documentación interactiva: [http://localhost:8000/docs](http://localhost:8000/docs)
 
+### Interfaz Streamlit (chat + streaming)
+
+En otra terminal (con el mismo `.env`):
+
+```bash
+uv run streamlit run streamlit_app.py
+```
+
+Abre la URL que muestra Streamlit (por defecto [http://localhost:8501](http://localhost:8501)). Las claves pueden venir de `.env` o de **Secrets** en Streamlit Cloud (no van en el código).
+
 ## Transcripción de ejemplo (para pruebas)
 
 Puedes usar este texto como cuerpo JSON del campo `transcription` (el mismo escenario del ejercicio):
