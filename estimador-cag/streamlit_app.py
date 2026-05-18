@@ -1,13 +1,4 @@
-"""
-Interfaz conversacional (Streamlit) para el estimador CAG.
-
-Ejecutar desde la raíz del proyecto estimador-cag:
-
-    uv run streamlit run streamlit_app.py
-
-Las API keys se cargan desde `.env` (ruta junto a este archivo) y, si existen,
-desde `st.secrets` (p. ej. en Streamlit Cloud), sin hardcodear valores en código.
-"""
+"""Interfaz de formulario (Streamlit) para el estimador CAG."""
 
 from __future__ import annotations
 
@@ -15,8 +6,10 @@ import os
 import sys
 from pathlib import Path
 
+import requests
 import streamlit as st
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -24,9 +17,7 @@ if str(ROOT) not in sys.path:
 
 load_dotenv(ROOT / ".env")
 
-from app.config import get_settings  # noqa: E402
-from app.context.examples import ESTIMATION_EXAMPLES  # noqa: E402
-from app.services.llm_service import build_system_prompt, stream_estimation  # noqa: E402
+from app.schemas import DetailLevel, EstimationRequest, OutputFormat, ProjectType  # noqa: E402
 
 
 def _apply_streamlit_secrets_to_environ() -> None:
@@ -43,39 +34,17 @@ def _apply_streamlit_secrets_to_environ() -> None:
         return
 
 
-def _sidebar_cag_panel(system_prompt: str) -> None:
-    st.sidebar.markdown("### Panel CAG (solo lectura)")
-    st.sidebar.caption(
-        "Misma configuración de contexto que el endpoint FastAPI (`build_system_prompt`)."
+def _post_estimation(request: EstimationRequest) -> dict:
+    api_url = os.getenv("ESTIMATOR_API_URL", "http://localhost:8000/api/v1/estimate")
+    prompt_version = os.getenv("ESTIMATOR_PROMPT_VERSION", "v1")
+    response = requests.post(
+        api_url,
+        params={"prompt_version": prompt_version},
+        json=request.model_dump(),
+        timeout=90,
     )
-
-    with st.sidebar.expander("System prompt activo", expanded=False):
-        st.code(system_prompt, language="markdown")
-
-    with st.sidebar.expander("Contexto estático (few-shot)", expanded=False):
-        for i, ex in enumerate(ESTIMATION_EXAMPLES, start=1):
-            st.markdown(f"**Ejemplo {i} — resumen**")
-            st.text(ex["meeting_summary"])
-            st.markdown(f"**Ejemplo {i} — estimación**")
-            st.markdown(ex["estimation"])
-
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("**Última respuesta**")
-    lm = st.session_state.get("last_metrics") or {}
-    if not lm:
-        st.sidebar.info("Aún no hay llamadas en esta sesión.")
-        return
-    st.sidebar.metric("Modelo", str(lm.get("model", "—")))
-    st.sidebar.caption(f"Proveedor: **{lm.get('provider', '—')}**")
-    c1, c2 = st.sidebar.columns(2)
-    with c1:
-        in_tok = lm.get("input_tokens")
-        st.metric("Tokens entrada", in_tok if in_tok is not None else "—")
-    with c2:
-        out_tok = lm.get("output_tokens")
-        st.metric("Tokens salida", out_tok if out_tok is not None else "—")
-    elapsed = lm.get("elapsed_seconds")
-    st.sidebar.metric("Tiempo (s)", elapsed if elapsed is not None else "—")
+    response.raise_for_status()
+    return response.json()
 
 
 def main() -> None:
@@ -83,87 +52,73 @@ def main() -> None:
         page_title="Estimador CAG",
         page_icon="📐",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="collapsed",
     )
 
     _apply_streamlit_secrets_to_environ()
-    get_settings.cache_clear()
-
-    try:
-        cfg = get_settings()
-    except Exception as e:
-        st.error(f"No se pudo cargar la configuración: {e}")
-        st.stop()
-
-    system_prompt = build_system_prompt()
-    _sidebar_cag_panel(system_prompt)
 
     st.title("Estimador de software (CAG)")
     st.markdown(
-        "Pega una **transcripción de reunión** o haz seguimiento en el chat. "
-        "La respuesta se genera en **streaming** con el mismo system prompt que la API."
+        "Completa el formulario y envia una solicitud tipada al endpoint "
+        "`POST /api/v1/estimate`."
+    )
+    st.caption(
+        "Version de prompt activa: "
+        f"`{os.getenv('ESTIMATOR_PROMPT_VERSION', 'v1')}` (via `ESTIMATOR_PROMPT_VERSION`)."
     )
 
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-    if "last_metrics" not in st.session_state:
-        st.session_state.last_metrics = {}
-
-    key_ok = (
-        cfg.llm_provider == "openai"
-        and bool(cfg.openai_api_key)
-        or cfg.llm_provider == "anthropic"
-        and bool(cfg.anthropic_api_key)
-    )
-    if not key_ok:
-        st.warning(
-            "Falta la API key en `.env` o en **Secrets** de Streamlit. "
-            f"Proveedor actual: **{cfg.llm_provider}**."
+    with st.form("estimation_form", clear_on_submit=False):
+        description = st.text_area(
+            "Descripcion del proyecto",
+            height=180,
+            help="Entre 20 y 2000 caracteres.",
         )
+        project_type = st.selectbox(
+            "Tipo de proyecto",
+            options=list(ProjectType),
+            format_func=lambda value: value.value,
+        )
+        detail_level = st.selectbox(
+            "Nivel de detalle",
+            options=list(DetailLevel),
+            format_func=lambda value: value.value,
+        )
+        output_format = st.selectbox(
+            "Formato de salida",
+            options=list(OutputFormat),
+            format_func=lambda value: value.value,
+        )
+        submitted = st.form_submit_button("Estimar")
 
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+    if not submitted:
+        return
 
-    if prompt := st.chat_input("Pega aquí la transcripción o tu siguiente mensaje…"):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+    try:
+        payload = EstimationRequest(
+            description=description,
+            project_type=project_type,
+            detail_level=detail_level,
+            output_format=output_format,
+        )
+    except ValidationError as err:
+        st.error("El formulario tiene errores de validacion.")
+        st.code(str(err))
+        return
 
-        chat_payload = [
-            {"role": m["role"], "content": m["content"]}
-            for m in st.session_state.messages
-        ]
+    with st.spinner("Consultando el servicio de estimacion..."):
+        try:
+            data = _post_estimation(payload)
+        except requests.HTTPError as err:
+            response_text = err.response.text if err.response is not None else str(err)
+            st.error(f"Error HTTP al invocar la API: {response_text}")
+            return
+        except requests.RequestException as err:
+            st.error(f"No se pudo conectar al backend: {err}")
+            return
 
-        metrics: dict = {}
-        stream_error: list[str] = []
-
-        def token_stream():
-            try:
-                yield from stream_estimation(
-                    chat_payload,
-                    settings=cfg,
-                    metrics_out=metrics,
-                )
-            except ValueError as err:
-                stream_error.append(str(err))
-                return
-            except Exception as err:
-                stream_error.append(f"Error al llamar al LLM: {err}")
-                return
-
-        with st.chat_message("assistant"):
-            assistant_text = st.write_stream(token_stream)
-
-        if metrics:
-            st.session_state.last_metrics = metrics
-
-        if stream_error:
-            st.error(stream_error[0])
-        elif assistant_text:
-            st.session_state.messages.append(
-                {"role": "assistant", "content": assistant_text},
-            )
+    st.success("Estimacion generada.")
+    st.caption(f"Prompt version: {data.get('prompt_version', 'n/a')}")
+    st.markdown(data.get("text", ""))
 
 
 main()
