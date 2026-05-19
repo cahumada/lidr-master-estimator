@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = Field(default=None)
     openai_model: str = Field(default="gpt-4o-mini")
     anthropic_model: str = Field(default="claude-haiku-4-5")
+    max_turns: int = Field(default=6, ge=1, le=20)
+    attachment_handling_mode: Literal["local", "multimodal"] = Field(default="local")
 
 
 @lru_cache
